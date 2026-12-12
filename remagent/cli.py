@@ -9,6 +9,7 @@ import os
 import sys
 from remagent.daemon import ConsolidationBusyError, DreamDaemon
 from remagent.decay import MemoryDecayEngine
+from remagent.demo import DEFAULT_DEMO_AGENT, DEFAULT_DEMO_DB, DemoError, render_demo, seed_demo
 from remagent.doctor import run_doctor
 from remagent.export import ExportError, default_out_dir, export_markdown
 from remagent.schemas import current_utc_iso
@@ -101,6 +102,16 @@ async def run_cli():
     doctor_parser.add_argument("--max-dream-age-hours", type=float, default=24.0, help="Max hours since last dream when turns are queued")
     doctor_parser.add_argument("--json", action="store_true", help="Emit one JSON object instead of text")
 
+    # Command: demo
+    demo_parser = subparsers.add_parser(
+        "demo", help="Load a small starter brain into a new local database and show recall (no API key, no network)"
+    )
+    # Deliberately ignores REMAGENT_DB / REMAGENT_AGENT: the demo must never
+    # default to the path of a real brain.
+    demo_parser.add_argument("--db", default=DEFAULT_DEMO_DB, help=f"Database file to create (default: ./{DEFAULT_DEMO_DB})")
+    demo_parser.add_argument("--agent", default=DEFAULT_DEMO_AGENT, help="Agent identifier for the starter brain")
+    demo_parser.add_argument("--force", action="store_true", help="Replace the database file if it already exists")
+
     # Command: soak
     soak_parser = subparsers.add_parser("soak", help="Plain-English verdict on the 7-day soak")
     soak_parser.add_argument("--config", default="~/.remagent/soak_config.json", help="Soak config path")
@@ -144,6 +155,15 @@ async def run_cli():
             print("   The two are complementary: native handles this repo's own markdown memory;")
             print("   RemAgent adds a cross-agent shared brain on top (one database reachable from")
             print("   Claude Code, Gemini, and any MCP host).")
+        return
+
+    if args.command == "demo":
+        try:
+            profile = await seed_demo(db_path=args.db, agent_id=args.agent, force=args.force)
+        except DemoError as exc:
+            print(f"❌ FAILED: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(render_demo(profile, args.db))
         return
 
     if args.command == "soak":

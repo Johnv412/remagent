@@ -1,0 +1,27 @@
+{
+  "_about": "RemAgent starter brain, loaded by `remagent demo`. Everything here is invented: Lanternfish is a fictional tide-table app. No real people, companies or systems.",
+  "agent_id": "demo",
+  "facts": [
+    {"id": "starter-fact-01", "entity": "Lanternfish", "attribute": "description", "value": "Fictional tide-table app for small harbors", "confidence": 1.0},
+    {"id": "starter-fact-02", "entity": "Lanternfish", "attribute": "primary_language", "value": "Python 3.12", "confidence": 0.98},
+    {"id": "starter-fact-03", "entity": "Lanternfish", "attribute": "database", "value": "MySQL", "confidence": 0.9, "is_active": false, "superseded_by": "starter-fact-04"},
+    {"id": "starter-fact-04", "entity": "Lanternfish", "attribute": "database", "value": "PostgreSQL 16", "confidence": 0.97},
+    {"id": "starter-fact-05", "entity": "Lanternfish", "attribute": "api_framework", "value": "FastAPI", "confidence": 0.95},
+    {"id": "starter-fact-06", "entity": "Lanternfish", "attribute": "frontend", "value": "SvelteKit", "confidence": 0.9},
+    {"id": "starter-fact-07", "entity": "TideService", "attribute": "port", "value": 8080, "confidence": 0.9, "is_active": false, "superseded_by": "starter-fact-08"},
+    {"id": "starter-fact-08", "entity": "TideService", "attribute": "port", "value": 8090, "confidence": 0.96},
+    {"id": "starter-fact-09", "entity": "TideService", "attribute": "cache", "value": "Redis, 15-minute TTL", "confidence": 0.88},
+    {"id": "starter-fact-10", "entity": "Staging", "attribute": "host", "value": "staging.lanternfish.example", "confidence": 0.93},
+    {"id": "starter-fact-11", "entity": "Deploys", "attribute": "schedule", "value": "Tuesdays and Thursdays", "confidence": 0.92},
+    {"id": "starter-fact-12", "entity": "Tests", "attribute": "command", "value": "pytest -q", "confidence": 0.99},
+    {"id": "starter-fact-13", "entity": "Release", "attribute": "current_version", "value": "0.4.0", "confidence": 0.85},
+    {"id": "starter-fact-14", "entity": "Billing", "attribute": "currency", "value": "EUR", "confidence": 0.94},
+    {"id": "starter-fact-15", "entity": "CodeReview", "attribute": "billing_changes", "value": "need two approvals", "confidence": 0.9}
+  ],
+  "rules": [
+    {"id": "starter-rule-01", "category": "coding_standard", "rule": "Run pytest -q before every commit.", "rationale": "A red main branch blocked the Lanternfish team twice in one week.", "priority": 1},
+    {"id": "starter-rule-02", "category": "operational_directive", "rule": "Never deploy on a Friday.", "rationale": "Nobody is on call for the harbors over the weekend.", "priority": 1},
+    {"id": "starter-rule-03", "category": "architecture_heuristic", "rule": "All database access goes through the repository layer; no raw SQL in route handlers.", "rationale": "The MySQL to PostgreSQL move was painful because queries were scattered.", "priority": 2},
+    {"id": "starter-rule-04", "category": "user_preference", "rule": "Keep answers short and show the diff before explaining it.", "rationale": "Stated preference of the fictional project lead.", "priority": 3}
+  ]
+}
