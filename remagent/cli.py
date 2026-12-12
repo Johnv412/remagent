@@ -144,7 +144,7 @@ async def run_cli():
             print(f"   • {path}: {status}")
         print("\n✨ Claude Code is now wired to RemAgent memory!")
         print("   - SessionStart hook: Pre-loads active rules & knowledge into context.")
-        print("   - Stop hook: Runs background REM sleep consolidation when work completes.")
+        print("   - No Stop hook, on purpose: dreams are paid LLM calls, so run `remagent dream` yourself or on a schedule.")
         print("   - MCP server: Exposes remagent_recall, remagent_log, and remagent_dream tools.")
         if native_state == "disabled":
             print(f"\nℹ️  Native Claude Code auto-memory appears DISABLED ({native_detail}).")
