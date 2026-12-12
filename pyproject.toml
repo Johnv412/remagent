@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [
-    { name = "John Vincent Vallario", email = "johnvallario412@gmail.com" }
+    { name = "John Vincent Vallario", email = "johnv@dreamengine.dev" }
 ]
 keywords = [
     "ai-agents",
