@@ -9,6 +9,7 @@ import os
 import sys
 from remagent.daemon import ConsolidationBusyError, DreamDaemon
 from remagent.decay import MemoryDecayEngine
+from remagent.demo import DEFAULT_DEMO_AGENT, DEFAULT_DEMO_DB, DemoError, render_demo, seed_demo
 from remagent.doctor import run_doctor
 from remagent.export import ExportError, default_out_dir, export_markdown
 from remagent.schemas import current_utc_iso
@@ -77,6 +78,10 @@ async def run_cli():
              "--content for long transcripts, which can exceed the OS argument limit.",
     )
     log_parser.add_argument("--session", default="default_session", help="Session ID")
+    log_parser.add_argument("--turn-id", default=None,
+                            help="Optional stable id for this turn. Logging the same id twice stores it once "
+                                 "(insert-or-ignore; the first copy is never overwritten).")
+    log_parser.add_argument("--json", action="store_true", help="Print one JSON line: {status, turn_id, ...}")
     log_parser.add_argument("--db", default=_default_db(), help="SQLite database path (env: REMAGENT_DB)")
 
     # Command: export
@@ -100,6 +105,16 @@ async def run_cli():
     doctor_parser.add_argument("--max-queue", type=int, default=100, help="Max acceptable unconsolidated turns")
     doctor_parser.add_argument("--max-dream-age-hours", type=float, default=24.0, help="Max hours since last dream when turns are queued")
     doctor_parser.add_argument("--json", action="store_true", help="Emit one JSON object instead of text")
+
+    # Command: demo
+    demo_parser = subparsers.add_parser(
+        "demo", help="Load a small starter brain into a new local database and show recall (no API key, no network)"
+    )
+    # Deliberately ignores REMAGENT_DB / REMAGENT_AGENT: the demo must never
+    # default to the path of a real brain.
+    demo_parser.add_argument("--db", default=DEFAULT_DEMO_DB, help=f"Database file to create (default: ./{DEFAULT_DEMO_DB})")
+    demo_parser.add_argument("--agent", default=DEFAULT_DEMO_AGENT, help="Agent identifier for the starter brain")
+    demo_parser.add_argument("--force", action="store_true", help="Replace the database file if it already exists")
 
     # Command: soak
     soak_parser = subparsers.add_parser("soak", help="Plain-English verdict on the 7-day soak")
@@ -133,7 +148,8 @@ async def run_cli():
             print(f"   • {path}: {status}")
         print("\n✨ Claude Code is now wired to RemAgent memory!")
         print("   - SessionStart hook: Pre-loads active rules & knowledge into context.")
-        print("   - Stop hook: Runs background REM sleep consolidation when work completes.")
+        print("   - UserPromptSubmit hook: Logs each of your prompts as a raw turn (run `remagent dream` to consolidate).")
+        print("   - No Stop hook, on purpose: dreams are paid LLM calls, so run `remagent dream` yourself or on a schedule.")
         print("   - MCP server: Exposes remagent_recall, remagent_log, and remagent_dream tools.")
         if native_state == "disabled":
             print(f"\nℹ️  Native Claude Code auto-memory appears DISABLED ({native_detail}).")
@@ -144,6 +160,15 @@ async def run_cli():
             print("   The two are complementary: native handles this repo's own markdown memory;")
             print("   RemAgent adds a cross-agent shared brain on top (one database reachable from")
             print("   Claude Code, Gemini, and any MCP host).")
+        return
+
+    if args.command == "demo":
+        try:
+            profile = await seed_demo(db_path=args.db, agent_id=args.agent, force=args.force)
+        except DemoError as exc:
+            print(f"❌ FAILED: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(render_demo(profile, args.db))
         return
 
     if args.command == "soak":
@@ -212,7 +237,18 @@ async def run_cli():
         synthesizer = DreamSynthesizer(provider=provider, backend=backend)
 
     storage = SQLiteStorageAdapter(db_path=args.db)
-    await storage.initialize()
+    try:
+        await storage.initialize()
+    except Exception as exc:
+        if args.command == "log":  # the log command promises one of: saved, duplicate, failed
+            if getattr(args, "json", False):
+                print(json.dumps({"status": "failed", "turn_id": getattr(args, "turn_id", None),
+                                  "error": f"cannot open {args.db}: {type(exc).__name__}: {exc}"}))
+            else:
+                print(f"❌ FAILED: cannot open {args.db}: {type(exc).__name__}: {exc}", file=sys.stderr)
+                print("   Nothing was logged.", file=sys.stderr)
+            sys.exit(1)
+        raise
 
     try:
         if args.command == "dream":
@@ -336,9 +372,27 @@ async def run_cli():
                 print("💤 Nothing to log: content was empty.")
                 return
 
-            turn = RawTurnLog(session_id=args.session, role=args.role, content=content)
-            await storage.save_turn(turn)
-            print(f"📥 Logged raw turn {turn.turn_id} to buffer.")
+            turn_kwargs = {"session_id": args.session, "role": args.role, "content": content}
+            if args.turn_id:
+                turn_kwargs["turn_id"] = args.turn_id.strip()
+            turn = RawTurnLog(**turn_kwargs)
+            redacted = turn.content != content
+            try:
+                stored = await storage.save_turn(turn)
+            except Exception as exc:
+                if args.json:
+                    print(json.dumps({"status": "failed", "turn_id": turn.turn_id, "error": f"{type(exc).__name__}: {exc}"}))
+                else:
+                    print(f"❌ FAILED: turn {turn.turn_id} was NOT saved: {type(exc).__name__}: {exc}", file=sys.stderr)
+                sys.exit(1)
+            status = "saved" if stored else "duplicate"
+            if args.json:
+                print(json.dumps({"status": status, "turn_id": turn.turn_id, "session_id": turn.session_id,
+                                  "secrets_redacted": redacted}))
+            elif stored:
+                print(f"✅ saved: turn {turn.turn_id}" + (" (secrets redacted before saving)" if redacted else ""))
+            else:
+                print(f"↩️  duplicate: turn {turn.turn_id} was already stored; nothing changed.")
     finally:
         await storage.close()
 

@@ -42,7 +42,7 @@ The core bet: for a single agent or team, **a small, legible, versioned store of
 
 ## 🆚 Why Not Mem0, Zep, or Letta?
 
-Those are excellent projects, and if you need hosted, multi-tenant, vector-hybrid memory at scale, use them. RemAgent makes different trade-offs on purpose:
+Those are excellent projects, and they take a different approach: vector-hybrid retrieval, offered as hosted services. If embeddings and similarity search are what you want, use them. RemAgent has no vectors at all and makes different trade-offs on purpose:
 
 - **Zero-vector.** No embeddings, no similarity search, no "why did it rank the wrong chunk third." Facts are structured records you can read.
 - **Local-first.** Memory is a SQLite file on your machine by default. Nothing leaves your computer except consolidation calls to the LLM (see Privacy below).
@@ -50,6 +50,8 @@ Those are excellent projects, and if you need hosted, multi-tenant, vector-hybri
 - **Small enough to audit.** One Python package, one database file, plain schemas.
 
 If your memory problem is "one developer / one team, long-running agents, facts that change" — that's what this is built for.
+
+If you want this same zero-vector, consolidation-centered memory hosted and multi-tenant instead of in a local file, that is [Dream Engine](https://dreamengine.dev), from the same author. It is invite-only for now, with a waitlist on the site.
 
 ## 🤝 And Claude Code's Native Auto Dream?
 
@@ -154,6 +156,17 @@ xAI is not a separate backend: it is the OpenAI-compatible backend with `XAI_API
 Every provider receives the same consolidation prompt and goes through the same parser, so the supersession invariant (old fact inactive with a `superseded_by` pointer to the new active fact) is enforced identically. If a provider's response cannot be parsed, the dream fails loudly naming the provider and writes nothing. `remagent doctor` reports the active provider, which keys are present (names only), and whether that provider's SDK is installed.
 
 ## 🚀 Quickstart (Python 3.11+)
+
+### First, try it in one minute — no API key, no network
+
+```bash
+pip install remagent
+remagent demo
+```
+
+`remagent demo` creates `remagent_demo.db` in the current directory, loads a small starter brain that ships inside the package (15 facts and 4 rules about Lanternfish, an invented project), and prints what recall looks like — including two facts that were superseded, each kept as history with a `superseded_by` pointer to its replacement. It calls no LLM and sends nothing anywhere. It never overwrites an existing file: choose another path with `--db`, or pass `--force` to replace it. The output ends with the next step: set a provider key and run a real dream.
+
+### Then, in your own code
 
 ```python
 import asyncio
@@ -284,6 +297,9 @@ truncates hook output to roughly 2KB — well under a real brain's size.
 ## 🛠️ CLI Usage
 
 ```bash
+# See it work first: starter brain in a new local database, no API key, no network
+remagent demo
+
 # Scaffold Claude Code hooks and settings in the current repository
 remagent init-claude
 
@@ -344,7 +360,7 @@ Every fact carries provenance (where it came from), a supersession chain (what r
 
 The repo contains a web dashboard (Vite + React + Express) that visualizes the dream cycle. Run it locally with `npm run dev`. **It is a demo playground running on seeded, in-memory simulation data** — not a live view of a real RemAgent database, and nothing it shows is read from your `memory.db`. Its Gemini-backed features (consolidation, agent chat) require `GEMINI_API_KEY` and return explicit errors without it.
 
-There is no public hosted instance. The dashboard has no authentication of any kind, so exposing it publicly would let anyone spend your LLM quota — run it locally only.
+There is no public hosted instance of this dashboard. It has no authentication of any kind, so exposing it publicly would let anyone spend your LLM quota — run it locally only. (Hosted memory is a separate product: see Dream Engine below.)
 
 ## 🧪 Testing status
 
@@ -375,6 +391,14 @@ not "every provider has been proven against its live API."
 - [ ] Global (machine-wide) Claude Code hook install as a first-class command
 - [ ] Team-shared memory stores with per-agent namespaces
 - [ ] Reproducible benchmark suite for pruning and recall quality
+
+## ☁️ Want It Hosted? Dream Engine
+
+[Dream Engine](https://dreamengine.dev) is the same memory idea, in the cloud: one private brain per key, so your memory follows you across machines instead of living in a file on one of them. It is a separate, paid, hosted product by the same author, and it is invite-only for now — join the waitlist on the site. RemAgent itself stays free, local, and open source.
+
+## 💬 Feedback
+
+Found a problem or have an idea? [Open an issue](https://github.com/Johnv412/remagent/issues). Never paste API keys or other secrets into an issue.
 
 ## 👤 Maintainer
 
