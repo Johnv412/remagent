@@ -10,6 +10,47 @@ A zero-vector, local-first shared brain: the same consolidated memory, reachable
 
 ---
 
+## ✅ Before You Start
+
+- **Python 3.11 or newer is required.** Check with `python3 --version`.
+- **Recall stays empty until you set an API key and run `remagent dream`.** Installing and wiring RemAgent only starts *collecting* turns. Nothing is remembered until a dream consolidates them, and a dream is an LLM call that needs a key.
+
+### Quickstart (terminal only)
+
+Run these from the root of the project you use with Claude Code:
+
+```bash
+# 1. Python 3.11+ is required
+python3 --version
+
+# 2. Install into a virtual environment
+python3 -m venv .venv
+source .venv/bin/activate
+pip install "remagent[claude]"
+
+# 3. Wire this project: writes .mcp.json plus the hooks in .claude/
+remagent init-claude
+
+# 4. Start Claude Code once and approve the "remagent" server when asked, then exit
+claude
+
+# 5. Confirm Claude Code can reach the server (look for "remagent ... Connected")
+claude mcp list
+
+# 6. Set an API key. Gemini works with the base install;
+#    Anthropic and OpenAI/xAI need the [anthropic] / [openai] extra.
+export GEMINI_API_KEY="your-key-here"
+
+# 7. Log something, consolidate it, and read it back
+remagent log --role user --content "We use PostgreSQL 16 in production."
+remagent dream --agent claude_code
+remagent recall --agent claude_code
+```
+
+Until step 7 has run once, `remagent recall` and the `remagent_recall` tool return an empty memory. That is expected, not a broken install.
+
+---
+
 ## 🔌 One Config Line, Any MCP Host
 
 RemAgent ships an MCP server. One entry in any MCP-capable host — Claude Code, Gemini CLI, an IDE agent, your own framework — attaches it to the same shared memory:
@@ -24,6 +65,8 @@ RemAgent ships an MCP server. One entry in any MCP-capable host — Claude Code,
   }
 }
 ```
+
+In Claude Code this entry belongs in `.mcp.json` at the project root (`remagent init-claude` writes it for you) — Claude Code ignores `mcpServers` in `.claude/settings.json`.
 
 Every host that points at the same database file shares one brain: `remagent_recall` injects the consolidated graph, `remagent_log` captures new facts, `remagent_dream` consolidates. Seven IDE windows, a CLI script, and a Python agent loop can all remember — and correct — the same things.
 
@@ -91,7 +134,7 @@ RemAgent mimics mammalian memory consolidation:
 RemAgent consolidates in two ways, and you can use either or both:
 
 1. **Idle-trigger (embedded).** The `DreamDaemon` runs inside your Python process and dreams after a configurable period of agent inactivity. Best for long-running agent loops.
-2. **Scheduled (system-level).** For Claude Code and desktop use, `remagent init-claude` can wire dreams to session lifecycle hooks, and consolidation can also run on a schedule (launchd on macOS, cron elsewhere). Best for capturing work across many short sessions.
+2. **Scheduled (system-level).** For Claude Code and desktop use, `remagent init-claude` wires turn capture and recall to session hooks (it never fires a dream from a hook), and consolidation runs on a schedule (launchd on macOS, cron elsewhere) via `remagent dream`. Best for capturing work across many short sessions.
 
 A note on cadence: consolidation benefits from seeing *batches* of sessions. Dreaming too frequently over a young memory store mostly re-processes the same entries. Nightly is a sensible default for scheduled mode; tune from there.
 
@@ -153,7 +196,7 @@ xAI is not a separate backend: it is the OpenAI-compatible backend with `XAI_API
 
 Every provider receives the same consolidation prompt and goes through the same parser, so the supersession invariant (old fact inactive with a `superseded_by` pointer to the new active fact) is enforced identically. If a provider's response cannot be parsed, the dream fails loudly naming the provider and writes nothing. `remagent doctor` reports the active provider, which keys are present (names only), and whether that provider's SDK is installed.
 
-## 🚀 Quickstart (Python 3.11+)
+## 🚀 Python API Quickstart (Python 3.11+)
 
 ```python
 import asyncio
@@ -228,28 +271,44 @@ tool_definition = tool.get_tool_schema()
 
 RemAgent has native support for Claude Code (Anthropic's agentic CLI). Developers running Claude Code gain autonomous zero-vector memory, deterministic memory injection at session start, and background consolidation across sessions.
 
-### 2-Step Setup
+### Setup
 
 ```bash
 # 1. Install RemAgent with Claude MCP support
 pip install "remagent[claude]"
 
-# 2. Scaffold .claude/settings.json and lifecycle hooks
+# 2. Scaffold .mcp.json, .claude/settings.json and the hook scripts
 remagent init-claude
+
+# 3. Run `claude` once and approve the "remagent" server, then check it connects
+claude mcp list
 ```
+
+Claude Code asks for a one-time approval of any server that comes from a project's `.mcp.json`. Until you approve it, `claude mcp list` shows remagent as "Pending approval".
+
+If the `mcp` package is missing, `init-claude` stops, tells you to run `pip install "remagent[claude]"`, and writes nothing.
 
 By default `init-claude` configures the current repository. To share one memory across every Claude Code session on the machine, put the same `hooks` block in your user-level `~/.claude/settings.json` instead of the repo's `.claude/settings.json`, pointing at one database path — then every project writes to the same store. Don't keep both, or each prompt is logged twice.
 
 ### What init-claude configures
 
+The MCP server goes in **`.mcp.json` at the project root**. Servers already in that file are kept:
+
 ```json
 {
   "mcpServers": {
     "remagent": {
-      "command": "remagent-mcp",
-      "args": ["--db", "<db>", "--agent", "<agent>"]
+      "command": "<python>",
+      "args": ["-m", "remagent.integrations.claude_code", "--db", "<absolute db path>", "--agent", "<agent>"]
     }
-  },
+  }
+}
+```
+
+The hooks go in **`.claude/settings.json`**:
+
+```json
+{
   "hooks": {
     "SessionStart": [
       { "hooks": [ { "type": "command", "command": "<python> <repo>/.claude/hooks/session_start.py" } ] }
@@ -261,7 +320,12 @@ By default `init-claude` configures the current repository. To share one memory 
 }
 ```
 
-Three details matter, and each one was a real bug:
+The server and both hooks are given the **same absolute database path** (a relative `--db` is resolved against the project root), so they always read and write one database no matter which directory Claude Code starts them from. Existing files are kept unless you pass `--force`; if any were kept, `init-claude` says so instead of reporting the project as wired.
+
+Four details matter, and each one was a real bug:
+
+- **`.mcp.json`, not `settings.json`.** Claude Code does not read `mcpServers`
+  from `.claude/settings.json`; a server declared there never connects.
 
 - **Matcher-group shape.** Claude Code expects `[{ "hooks": [ ... ] }]`. A flat
   `[{ "type": "command", ... }]` list parses without error but never fires.
@@ -284,7 +348,7 @@ truncates hook output to roughly 2KB — well under a real brain's size.
 ## 🛠️ CLI Usage
 
 ```bash
-# Scaffold Claude Code hooks and settings in the current repository
+# Scaffold .mcp.json, Claude Code hooks and settings in the current repository
 remagent init-claude
 
 # Recall consolidated memory context for prompt injection
