@@ -208,12 +208,22 @@ class TestClaudeIntegrationSuite(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(os.access(session_start_script, os.X_OK))
         self.assertTrue(os.access(prompt_hook, os.X_OK))
 
-        # Check settings.json content
+        # The MCP server lives in .mcp.json at the project root. Claude Code
+        # ignores `mcpServers` in .claude/settings.json, so it must not be there.
+        mcp_file = Path(target_dir) / ".mcp.json"
+        self.assertTrue(mcp_file.exists())
+        mcp_config = json.loads(mcp_file.read_text())
+        server = mcp_config["mcpServers"]["remagent"]
+        abs_db = str(Path(target_dir).resolve() / "workspace_memory.db")
+        self.assertEqual(server["command"], sys.executable)
+        self.assertEqual(
+            server["args"],
+            ["-m", "remagent.integrations.claude_code", "--db", abs_db, "--agent", "dev_claude"],
+        )
+
         with open(settings_file, "r", encoding="utf-8") as f:
             config = json.load(f)
-        self.assertIn("mcpServers", config)
-        self.assertIn("remagent", config["mcpServers"])
-        self.assertEqual(config["mcpServers"]["remagent"]["command"], "remagent-mcp")
+        self.assertNotIn("mcpServers", config)
         self.assertIn("hooks", config)
         self.assertIn("SessionStart", config["hooks"])
         self.assertIn("UserPromptSubmit", config["hooks"])
@@ -250,11 +260,183 @@ class TestClaudeIntegrationSuite(unittest.IsolatedAsyncioTestCase):
         self.assertIn("opt-in", gitignore)
 
         # Check idempotency (including that the .gitignore block is appended once)
-        second_run = generate_claude_configuration(target_dir=target_dir, force=False)
+        second_run = generate_claude_configuration(
+            target_dir=target_dir, db_path="workspace_memory.db", agent_id="dev_claude", force=False
+        )
         for status in second_run.values():
             self.assertIn("skipped", status)
         gitignore_again = (Path(target_dir) / ".gitignore").read_text()
         self.assertEqual(gitignore, gitignore_again, "gitignore block must not duplicate")
+
+    # ------------------------------------------------------------------
+    # .mcp.json placement, merging, and one shared absolute database path
+    # ------------------------------------------------------------------
+
+    def _workspace(self, name: str) -> Path:
+        target = Path(self.temp_dir) / name
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def test_mcp_json_keeps_existing_servers_and_keys(self):
+        target = self._workspace("merge_ws")
+        existing = {
+            "mcpServers": {"other": {"command": "other-mcp", "args": ["--x"]}},
+            "someOtherKey": {"keep": True},
+        }
+        (target / ".mcp.json").write_text(json.dumps(existing))
+
+        results = generate_claude_configuration(target_dir=str(target), db_path="m.db")
+
+        config = json.loads((target / ".mcp.json").read_text())
+        self.assertEqual(config["mcpServers"]["other"], existing["mcpServers"]["other"])
+        self.assertEqual(config["someOtherKey"], {"keep": True})
+        self.assertIn("remagent", config["mcpServers"])
+        status = results[str(target.resolve() / ".mcp.json")]
+        self.assertIn("updated", status)
+        self.assertIn("1 other server(s) kept", status)
+
+    def test_mcp_json_existing_remagent_entry_needs_force(self):
+        target = self._workspace("force_ws")
+        stale = {"mcpServers": {"remagent": {"command": "remagent-mcp", "args": ["--db", "old.db"]},
+                                "other": {"command": "other-mcp"}}}
+        (target / ".mcp.json").write_text(json.dumps(stale))
+
+        results = generate_claude_configuration(target_dir=str(target), db_path="m.db")
+        self.assertIn("use --force", results[str(target.resolve() / ".mcp.json")])
+        self.assertEqual(json.loads((target / ".mcp.json").read_text()), stale)
+
+        generate_claude_configuration(target_dir=str(target), db_path="m.db", force=True)
+        config = json.loads((target / ".mcp.json").read_text())
+        self.assertIn(str(target.resolve() / "m.db"), config["mcpServers"]["remagent"]["args"])
+        self.assertEqual(config["mcpServers"]["other"], {"command": "other-mcp"})
+
+    def test_invalid_mcp_json_is_not_clobbered_and_nothing_is_written(self):
+        from remagent.integrations.claude_hooks import ClaudeConfigError
+
+        for name, content in (("bad_json_ws", "{not json"), ("bad_shape_ws", '{"mcpServers": []}')):
+            target = self._workspace(name)
+            (target / ".mcp.json").write_text(content)
+            with self.assertRaises(ClaudeConfigError):
+                generate_claude_configuration(target_dir=str(target), db_path="m.db")
+            self.assertEqual((target / ".mcp.json").read_text(), content)
+            self.assertFalse((target / ".claude").exists(), "must fail before writing anything")
+
+    def _db_paths_in_scaffold(self, target: Path):
+        """(mcp server db, SessionStart hook db, UserPromptSubmit hook db)."""
+        import ast
+
+        args = json.loads((target / ".mcp.json").read_text())["mcpServers"]["remagent"]["args"]
+        server_db = args[args.index("--db") + 1]
+
+        start_db = prompt_db = None
+        tree = ast.parse((target / ".claude" / "hooks" / "session_start.py").read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "DB":
+                start_db = node.value.args[0].value
+        tree = ast.parse((target / ".claude" / "hooks" / "user_prompt_submit.py").read_text())
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "add_argument"
+                    and node.args[0].value == "--db"):
+                prompt_db = node.keywords[0].value.value
+        return server_db, start_db, prompt_db
+
+    def test_server_and_hooks_share_one_absolute_db_path(self):
+        cases = {
+            "rel_ws": ("memory.db", lambda t: str(t.resolve() / "memory.db")),
+            "abs_ws": (os.path.join(self.temp_dir, "elsewhere", "brain.db"),
+                       lambda t: os.path.join(self.temp_dir, "elsewhere", "brain.db")),
+            "home_ws": ("~/.remagent/brain.db",
+                        lambda t: os.path.expanduser("~/.remagent/brain.db")),
+        }
+        for name, (db_arg, expected) in cases.items():
+            with self.subTest(db=db_arg):
+                target = self._workspace(name)
+                # Run from a different directory: a relative --db must resolve
+                # against the project root, not wherever the command ran.
+                cwd = os.getcwd()
+                os.chdir(self.temp_dir)
+                try:
+                    generate_claude_configuration(target_dir=str(target), db_path=db_arg)
+                finally:
+                    os.chdir(cwd)
+                paths = self._db_paths_in_scaffold(target)
+                self.assertEqual(len(set(paths)), 1, f"server and hooks disagree: {paths}")
+                self.assertTrue(os.path.isabs(paths[0]))
+                self.assertEqual(paths[0], expected(target))
+
+    async def test_hook_and_server_read_and_write_the_same_database(self):
+        """End to end: a prompt logged by the hook from another working
+        directory lands in the database the .mcp.json server entry names."""
+        target = self._workspace("shared_ws")
+        generate_claude_configuration(target_dir=str(target), db_path="shared.db")
+        server_db = self._db_paths_in_scaffold(target)[0]
+
+        proc = subprocess.run(
+            [sys.executable, str(target / ".claude" / "hooks" / "user_prompt_submit.py")],
+            input=json.dumps({"prompt": "shared path check", "session_id": "s"}),
+            capture_output=True, text=True, timeout=60, cwd=self.temp_dir,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+        storage = SQLiteStorageAdapter(db_path=server_db)
+        await storage.initialize()
+        try:
+            turns = await storage.get_unconsolidated_turns()
+        finally:
+            await storage.close()
+        self.assertEqual([t.content for t in turns], ["shared path check"])
+
+    # ------------------------------------------------------------------
+    # `remagent init-claude` CLI output (honest about what it did)
+    # ------------------------------------------------------------------
+
+    def _run_init_claude(self, target: Path, *extra: str, block_mcp: bool = False):
+        env = dict(os.environ)
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        pythonpath = [repo_root]
+        if block_mcp:
+            # A stub `mcp` package with no server module: the same ImportError
+            # a machine without `remagent[claude]` produces.
+            stub = Path(self.temp_dir) / "no_mcp_stub"
+            (stub / "mcp").mkdir(parents=True, exist_ok=True)
+            (stub / "mcp" / "__init__.py").write_text("")
+            pythonpath.insert(0, str(stub))
+        env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+        env.pop("REMAGENT_DB", None)
+        env.pop("REMAGENT_AGENT", None)
+        return subprocess.run(
+            [sys.executable, "-m", "remagent.cli", "init-claude", "--dir", str(target), *extra],
+            capture_output=True, text=True, timeout=120, env=env, cwd=self.temp_dir,
+        )
+
+    def test_cli_init_claude_reports_mcp_json_and_no_stop_hook(self):
+        target = self._workspace("cli_ws")
+        proc = self._run_init_claude(target)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertTrue((target / ".mcp.json").exists())
+        self.assertIn(".mcp.json", proc.stdout)
+        self.assertIn(str(target.resolve() / "remagent_memory.db"), proc.stdout)
+        self.assertIn("remagent dream", proc.stdout)
+        # No Stop hook is installed, so the output must not claim one.
+        self.assertNotIn("Stop hook", proc.stdout)
+        self.assertNotIn("Stop", proc.stdout)
+
+    def test_cli_init_claude_without_mcp_fails_and_writes_nothing(self):
+        target = self._workspace("no_mcp_ws")
+        proc = self._run_init_claude(target, block_mcp=True)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn('pip install "remagent[claude]"', proc.stderr)
+        self.assertNotIn("now wired", proc.stdout + proc.stderr)
+        self.assertNotIn("created", proc.stdout)
+        self.assertEqual(list(target.iterdir()), [], "nothing may be scaffolded without mcp")
+
+    def test_cli_init_claude_kept_files_are_not_reported_as_wired(self):
+        target = self._workspace("kept_ws")
+        self.assertEqual(self._run_init_claude(target).returncode, 0)
+        proc = self._run_init_claude(target, "--db", "different.db")
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("--force", proc.stdout)
+        self.assertNotIn("now wired", proc.stdout)
 
     # ------------------------------------------------------------------
     # Native Auto Memory / Auto Dream detection (best-effort, honest tiers)

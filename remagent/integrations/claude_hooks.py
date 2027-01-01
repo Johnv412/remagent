@@ -1,7 +1,8 @@
 """
 Claude Code Hooks & Settings Generator for RemAgent.
-Automatically scaffolds .claude/settings.json and hook scripts to connect Claude Code
-with RemAgent's zero-vector memory lifecycle (SessionStart recall & Stop dream consolidation).
+Scaffolds .mcp.json (MCP server), .claude/settings.json (hooks) and the hook
+scripts that connect Claude Code to RemAgent's memory: SessionStart recall and
+UserPromptSubmit turn capture. Consolidation is never wired to a hook.
 """
 
 import json
@@ -152,6 +153,53 @@ if __name__ == "__main__":
 """
 
 
+MCP_SERVER_NAME = "remagent"
+MCP_SERVER_MODULE = "remagent.integrations.claude_code"
+
+
+class ClaudeConfigError(Exception):
+    """An existing config file could not be safely merged; nothing was written."""
+
+
+def mcp_package_available() -> bool:
+    """True when the `mcp` package can actually provide the server class."""
+    from remagent.integrations import claude_code
+
+    return claude_code.MCPServer is not None
+
+
+def resolve_db_path(target_dir: str, db_path: str) -> str:
+    """Absolute database path; a relative path is relative to the project root.
+
+    Claude Code starts the MCP server and the hooks from different working
+    directories, so a relative path would silently give each its own database.
+    """
+    expanded = Path(os.path.expanduser(db_path))
+    if not expanded.is_absolute():
+        expanded = Path(target_dir).resolve() / expanded
+    return os.path.normpath(str(expanded))
+
+
+def _load_mcp_config(mcp_path: Path) -> dict:
+    """Read an existing .mcp.json, refusing to clobber one we cannot parse."""
+    if not mcp_path.exists():
+        return {}
+    try:
+        config = json.loads(mcp_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ClaudeConfigError(
+            f"{mcp_path} exists but is not valid JSON ({exc}). "
+            "Fix or remove it, then run init-claude again."
+        ) from exc
+    if not isinstance(config, dict) or not isinstance(config.get("mcpServers", {}), dict):
+        raise ClaudeConfigError(
+            f"{mcp_path} exists but does not look like an MCP config "
+            '(expected an object with an "mcpServers" object). '
+            "Fix or remove it, then run init-claude again."
+        )
+    return config
+
+
 def generate_claude_configuration(
     target_dir: str = ".",
     db_path: str = "remagent_memory.db",
@@ -159,10 +207,20 @@ def generate_claude_configuration(
     force: bool = False,
 ) -> Dict[str, str]:
     """
-    Generates .claude/settings.json and executable hook shell scripts in target_dir.
-    Returns a mapping of relative file paths to their creation status.
+    Generates .mcp.json, .claude/settings.json and executable hook scripts in
+    target_dir. Returns a mapping of file paths to their creation status.
+
+    The MCP server goes in .mcp.json at the project root: Claude Code does not
+    read `mcpServers` from .claude/settings.json. Servers already in .mcp.json
+    are kept. The server and both hooks get the same absolute database path.
+
+    Raises ClaudeConfigError (before writing anything) if an existing
+    .mcp.json cannot be merged safely.
     """
     base_dir = Path(target_dir).resolve()
+    db_path = resolve_db_path(target_dir, db_path)
+    mcp_path = base_dir / ".mcp.json"
+    mcp_config = _load_mcp_config(mcp_path)
     claude_dir = base_dir / ".claude"
     hooks_dir = claude_dir / "hooks"
 
@@ -175,13 +233,14 @@ def generate_claude_configuration(
     db_stem = os.path.splitext(os.path.basename(db_path))[0]
     context_file = str(base_dir / f"{db_stem}_context.md")
 
+    # Launched through this interpreter, like the hooks, so the server starts
+    # even when the `remagent-mcp` script is not on Claude Code's PATH (venvs).
+    mcp_entry = {
+        "command": sys.executable,
+        "args": ["-m", MCP_SERVER_MODULE, "--db", db_path, "--agent", agent_id],
+    }
+
     settings_content = {
-        "mcpServers": {
-            "remagent": {
-                "command": "remagent-mcp",
-                "args": ["--db", db_path, "--agent", agent_id],
-            }
-        },
         # Claude Code expects matcher-group objects here. A flat
         # [{"type": "command", ...}] list parses but never fires, which is
         # how earlier scaffolds produced hooks that silently did nothing.
@@ -289,7 +348,26 @@ if __name__ == "__main__":
 
     results = {}
 
-    # Write settings.json
+    # Write .mcp.json, merging into whatever servers are already there
+    servers = mcp_config.setdefault("mcpServers", {})
+    existing_entry = servers.get(MCP_SERVER_NAME)
+    if existing_entry == mcp_entry:
+        results[str(mcp_path)] = "skipped (remagent server already configured)"
+    elif existing_entry is not None and not force:
+        results[str(mcp_path)] = (
+            "skipped (a different remagent server entry already exists, use --force to replace it)"
+        )
+    else:
+        verb = "updated" if mcp_path.exists() else "created"
+        servers[MCP_SERVER_NAME] = mcp_entry
+        with open(mcp_path, "w", encoding="utf-8") as f:
+            json.dump(mcp_config, f, indent=2)
+            f.write("\n")
+        others = len(servers) - 1
+        kept = f", {others} other server(s) kept" if others else ""
+        results[str(mcp_path)] = f"{verb} (remagent MCP server{kept})"
+
+    # Write settings.json (hooks only)
     if not settings_path.exists() or force:
         with open(settings_path, "w", encoding="utf-8") as f:
             json.dump(settings_content, f, indent=2)

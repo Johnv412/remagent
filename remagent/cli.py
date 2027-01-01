@@ -18,7 +18,13 @@ from remagent.engine.synthesizer import DreamSynthesizer
 from remagent.schemas import RawTurnLog
 from remagent.storage.sqlite import SQLiteStorageAdapter
 from remagent.governor import GovernorBudgetError, TokenBudgetGovernor
-from remagent.integrations.claude_hooks import detect_native_auto_memory, generate_claude_configuration
+from remagent.integrations.claude_hooks import (
+    ClaudeConfigError,
+    detect_native_auto_memory,
+    generate_claude_configuration,
+    mcp_package_available,
+    resolve_db_path,
+)
 
 
 def _default_db() -> str:
@@ -107,7 +113,7 @@ async def run_cli():
     soak_parser.add_argument("--today", default=None, help=argparse.SUPPRESS)  # test hook: YYYY-MM-DD
 
     # Command: init-claude
-    init_claude_parser = subparsers.add_parser("init-claude", help="Scaffold Claude Code hooks and settings.json")
+    init_claude_parser = subparsers.add_parser("init-claude", help="Scaffold Claude Code .mcp.json, hooks and settings.json")
     init_claude_parser.add_argument("--dir", default=".", help="Target workspace directory")
     init_claude_parser.add_argument("--db", default=_default_db(), help="SQLite database path (env: REMAGENT_DB)")
     init_claude_parser.add_argument("--agent", default=_default_agent("claude_code"), help="Agent identifier (env: REMAGENT_AGENT)")
@@ -120,21 +126,42 @@ async def run_cli():
         return
 
     if args.command == "init-claude":
+        # Without `mcp` the server cannot start, so a scaffold would be a
+        # config that looks wired and never connects. Say so and write nothing.
+        if not mcp_package_available():
+            print("❌ FAILED: the 'mcp' package is not installed, so the RemAgent MCP server cannot start.", file=sys.stderr)
+            print('   Run: pip install "remagent[claude]"', file=sys.stderr)
+            print("   Then run `remagent init-claude` again. Nothing was written.", file=sys.stderr)
+            sys.exit(1)
         # Detect BEFORE scaffolding so pre-existing settings are what's read.
         native_state, native_detail = detect_native_auto_memory(args.dir)
-        results = generate_claude_configuration(
-            target_dir=args.dir,
-            db_path=args.db,
-            agent_id=args.agent,
-            force=args.force,
-        )
+        try:
+            results = generate_claude_configuration(
+                target_dir=args.dir,
+                db_path=args.db,
+                agent_id=args.agent,
+                force=args.force,
+            )
+        except ClaudeConfigError as exc:
+            print(f"❌ FAILED: {exc}", file=sys.stderr)
+            print("   Nothing was written.", file=sys.stderr)
+            sys.exit(1)
         print("🧠 [RemAgent] Claude Code Integration Scaffolding:")
         for path, status in results.items():
             print(f"   • {path}: {status}")
-        print("\n✨ Claude Code is now wired to RemAgent memory!")
+        print(f"\n   Database (MCP server and hooks): {resolve_db_path(args.dir, args.db)}")
+        kept = [p for p, status in results.items() if status.startswith("skipped (already exists")]
+        if kept:
+            print("\n⚠️  Some existing files were kept, so they may point at a different database or agent.")
+            print("   Run `remagent init-claude --force` to rewrite them with the path above.")
+        else:
+            print("\n✨ Claude Code is now wired to RemAgent memory!")
+        print("   - MCP server (.mcp.json): remagent_recall, remagent_log, and remagent_dream tools.")
         print("   - SessionStart hook: Pre-loads active rules & knowledge into context.")
-        print("   - Stop hook: Runs background REM sleep consolidation when work completes.")
-        print("   - MCP server: Exposes remagent_recall, remagent_log, and remagent_dream tools.")
+        print("   - UserPromptSubmit hook: Logs each prompt for later consolidation.")
+        print("\n   Recall stays empty until you set an API key and run `remagent dream`.")
+        print("   Claude Code asks you to approve a new project server once: run `claude` here and approve it.")
+        print("   Then check the connection with: claude mcp list")
         if native_state == "disabled":
             print(f"\nℹ️  Native Claude Code auto-memory appears DISABLED ({native_detail}).")
             print("   RemAgent will be the only memory layer for this repo.")
